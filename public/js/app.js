@@ -289,10 +289,33 @@ function loadPageData(page) {
     }
 }
 
+function applyTheme(theme) {
+    const isDark = theme === 'dark';
+    document.body.classList.toggle('dark-theme', isDark);
+    try {
+        localStorage.setItem('catkeu_theme', isDark ? 'dark' : 'light');
+    } catch (e) {
+        // ignore storage restrictions
+    }
+
+    const tLight = document.getElementById('themeLightBtn');
+    const tDark = document.getElementById('themeDarkBtn');
+    if (tDark) tDark.classList.toggle('active', isDark);
+    if (tLight) tLight.classList.toggle('active', !isDark);
+}
+
 // ============================================================================
 // Initialization & Authentication
 // ============================================================================
 document.addEventListener('DOMContentLoaded', async () => {
+    try {
+        if (localStorage.getItem('catkeu_theme') === 'dark') {
+            document.body.classList.add('dark-theme');
+        }
+    } catch (e) {
+        // ignore
+    }
+
     try {
         const res = await api('/api/auth/me');
         currentUser = res.user;
@@ -306,10 +329,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const dateEl = document.getElementById('currentDate');
     if (dateEl) dateEl.textContent = formatDateFull(getTodayStr());
 
-    // Apply saved theme
-    if (currentUser.theme === 'dark') {
-        document.body.classList.add('dark-theme');
-    }
+    // Apply saved theme from database
+    applyTheme(currentUser.theme === 'dark' ? 'dark' : 'light');
 
     // Load initial categories
     await loadCategories();
@@ -389,6 +410,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (err) {
                 // ignore
             }
+            try {
+                localStorage.removeItem('catkeu_theme');
+            } catch (err) {
+                // ignore
+            }
             document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
             window.location.replace('/');
         });
@@ -417,6 +443,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadDashboard();
 });
 
+function getProfilePictureUrl(pic) {
+    if (!pic) return '';
+    const trimmed = String(pic).trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:') || trimmed.startsWith('/')) {
+        return trimmed;
+    }
+    return `/uploads/${trimmed}`;
+}
+
 function updateUserUI() {
     if (!currentUser) return;
     const nameEl = document.getElementById('sidebarUserName');
@@ -424,8 +460,9 @@ function updateUserUI() {
     if (nameEl) nameEl.textContent = currentUser.display_name || currentUser.username;
     if (emailEl) emailEl.textContent = currentUser.email;
 
-    const avatarHtml = currentUser.profile_picture ?
-        `<img src="${escapeHtml(currentUser.profile_picture)}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">` :
+    const avatarUrl = getProfilePictureUrl(currentUser.profile_picture);
+    const avatarHtml = avatarUrl ?
+        `<img src="${escapeHtml(avatarUrl)}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="this.outerHTML='<i class=\\'fas fa-user\\'></i>'">` :
         `<i class="fas fa-user"></i>`;
 
     const sideAvatar = document.getElementById('sidebarAvatar');
@@ -1991,28 +2028,33 @@ function setupSettingsPage() {
         }
     }
 
-    // Theme toggles
+    // Theme toggles (auto-save immediately to backend)
     const tLight = document.getElementById('themeLightBtn');
     const tDark = document.getElementById('themeDarkBtn');
 
     if (tLight && tDark) {
-        tLight.addEventListener('click', () => {
-            tLight.classList.add('active');
-            tDark.classList.remove('active');
-            document.body.classList.remove('dark-theme');
-        });
-
-        tDark.addEventListener('click', () => {
-            tDark.classList.add('active');
-            tLight.classList.remove('active');
-            document.body.classList.add('dark-theme');
-        });
+        tLight.addEventListener('click', () => saveThemePreference('light'));
+        tDark.addEventListener('click', () => saveThemePreference('dark'));
     }
 
     // File input change
     const picInput = document.getElementById('profilePicInput');
     if (picInput) {
         picInput.addEventListener('change', uploadProfilePicture);
+    }
+}
+
+async function saveThemePreference(theme) {
+    applyTheme(theme);
+    try {
+        await api('/api/settings', {
+            method: 'PUT',
+            body: { theme }
+        });
+        if (currentUser) currentUser.theme = theme;
+        showToast(`Tema ${theme === 'dark' ? 'Gelap' : 'Terang'} berhasil disimpan!`);
+    } catch (e) {
+        showToast('Gagal menyimpan tema: ' + e.message, 'error');
     }
 }
 
@@ -2028,15 +2070,7 @@ async function loadSettings() {
     const daySel = document.getElementById('settingsBudgetDay');
     if (daySel) daySel.value = currentUser.budget_start_day || 1;
 
-    const tLight = document.getElementById('themeLightBtn');
-    const tDark = document.getElementById('themeDarkBtn');
-    if (currentUser.theme === 'dark') {
-        if (tDark) tDark.classList.add('active');
-        if (tLight) tLight.classList.remove('active');
-    } else {
-        if (tLight) tLight.classList.add('active');
-        if (tDark) tDark.classList.remove('active');
-    }
+    applyTheme(currentUser.theme === 'dark' ? 'dark' : 'light');
 
     loadCategoryList();
 }
@@ -2060,7 +2094,7 @@ async function saveProfile() {
 
 async function saveAppSettings() {
     const currency = document.getElementById('settingsCurrency').value;
-    const budget_start_day = parseInt(document.getElementById('settingsBudgetDay').value, 10);
+    const budget_start_day = parseInt(document.getElementById('settingsBudgetDay').value, 10) || 1;
     const theme = document.getElementById('themeDarkBtn').classList.contains('active') ? 'dark' : 'light';
 
     try {
@@ -2071,6 +2105,7 @@ async function saveAppSettings() {
         currentUser.currency = currency;
         currentUser.budget_start_day = budget_start_day;
         currentUser.theme = theme;
+        applyTheme(theme);
         showToast('Pengaturan aplikasi berhasil disimpan!');
     } catch (e) {
         showToast('Gagal menyimpan pengaturan: ' + e.message, 'error');
@@ -2078,11 +2113,13 @@ async function saveAppSettings() {
 }
 
 async function uploadProfilePicture(e) {
-    const file = e.target.files[0];
+    const inputEl = e.target;
+    const file = inputEl.files[0];
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
         showToast('Pilih file gambar yang valid', 'error');
+        inputEl.value = '';
         return;
     }
 
@@ -2096,11 +2133,13 @@ async function uploadProfilePicture(e) {
             body: formData
         });
 
-        currentUser.profile_picture = res.url;
+        currentUser.profile_picture = res.url || res.profile_picture;
         updateUserUI();
         showToast('Foto profil berhasil diubah!');
     } catch (err) {
         showToast('Gagal mengunggah foto profil: ' + err.message, 'error');
+    } finally {
+        inputEl.value = '';
     }
 }
 

@@ -84,6 +84,7 @@
 
 /* ---------- Dark Theme (High-End Deep Navy Fintech) ---------- */
 body.dark-theme {
+  color-scheme: dark;
   --bg: #060b13;
   --bg-subtle: #0a1120;
   --bg-card: #0f1a2e;

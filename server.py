@@ -379,6 +379,18 @@ def row_to_dict(row):
     return {k: serialize_db_value(v) for k, v in dict(row).items()}
 
 
+def format_profile_picture_url(value):
+    """Ensure stored profile_picture filename is returned as a valid /uploads/... URL."""
+    if not value:
+        return ""
+    val = str(value).strip()
+    if not val:
+        return ""
+    if val.startswith(("http://", "https://", "data:", "/uploads/")):
+        return val
+    return f"/uploads/{val.lstrip('/')}"
+
+
 def rows_to_list(rows):
     return [row_to_dict(r) for r in rows]
 
@@ -508,7 +520,7 @@ def auth_login():
                 "username": user["username"],
                 "email": user["email"],
                 "display_name": user["display_name"],
-                "profile_picture": user["profile_picture"],
+                "profile_picture": format_profile_picture_url(user["profile_picture"]),
                 "currency": user["currency"],
                 "theme": user["theme"],
             },
@@ -541,7 +553,9 @@ def auth_me():
         ).fetchone()
         if not user:
             return jsonify({"error": "User not found"}), 404
-        return jsonify({"user": row_to_dict(user)})
+        user_dict = row_to_dict(user)
+        user_dict["profile_picture"] = format_profile_picture_url(user_dict.get("profile_picture"))
+        return jsonify({"user": user_dict})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1311,7 +1325,9 @@ def settings_get():
         ).fetchone()
         if not user:
             return jsonify({"error": "User not found"}), 404
-        return jsonify({"settings": row_to_dict(user)})
+        settings_dict = row_to_dict(user)
+        settings_dict["profile_picture"] = format_profile_picture_url(settings_dict.get("profile_picture"))
+        return jsonify({"settings": settings_dict})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1320,21 +1336,29 @@ def settings_get():
 @login_required
 def settings_update():
     try:
-        data = request.get_json(force=True)
+        data = request.get_json(force=True) or {}
         db = get_db()
 
         user = db.execute("SELECT * FROM users WHERE id=?", (g.user_id,)).fetchone()
         if not user:
             return jsonify({"error": "User not found"}), 404
 
-        display_name = (data.get("display_name") or user["display_name"]).strip()
-        currency = data.get("currency", user["currency"])
-        budget_start_day = data.get("budget_start_day", user["budget_start_day"])
-        theme = data.get("theme", user["theme"])
+        raw_name = data.get("display_name")
+        if raw_name is None:
+            raw_name = user["display_name"] or user["username"] or ""
+        display_name = str(raw_name).strip() or user["username"]
+
+        currency = data.get("currency") or user["currency"] or "IDR"
+        raw_day = data.get("budget_start_day")
+        budget_start_day = int(raw_day) if raw_day is not None else int(user["budget_start_day"] or 1)
+
+        theme = data.get("theme") or user["theme"] or "light"
+        if theme not in ("light", "dark"):
+            theme = "light"
 
         db.execute(
             "UPDATE users SET display_name=?, currency=?, budget_start_day=?, theme=? WHERE id=?",
-            (display_name, currency, int(budget_start_day), theme, g.user_id),
+            (display_name, currency, budget_start_day, theme, g.user_id),
         )
         db.commit()
 
@@ -1343,7 +1367,7 @@ def settings_update():
             "settings": {
                 "display_name": display_name,
                 "currency": currency,
-                "budget_start_day": int(budget_start_day),
+                "budget_start_day": budget_start_day,
                 "theme": theme,
             },
         })
@@ -1383,6 +1407,7 @@ def settings_profile_picture():
         if ext not in allowed_exts:
             return jsonify({"error": "File type not allowed. Use JPG, PNG, GIF, or WEBP"}), 400
 
+        os.makedirs(UPLOAD_FOLDER, exist_ok=True)
         filename = f"profile_{g.user_id}_{uuid.uuid4().hex[:8]}{ext}"
         filepath = os.path.join(UPLOAD_FOLDER, filename)
         file.save(filepath)
@@ -1391,8 +1416,9 @@ def settings_profile_picture():
         db = get_db()
         old = db.execute("SELECT profile_picture FROM users WHERE id=?", (g.user_id,)).fetchone()
         if old and old["profile_picture"]:
-            old_path = os.path.join(UPLOAD_FOLDER, old["profile_picture"])
-            if os.path.isfile(old_path):
+            old_filename = os.path.basename(str(old["profile_picture"]).strip())
+            old_path = os.path.join(UPLOAD_FOLDER, old_filename)
+            if os.path.isfile(old_path) and old_filename != filename:
                 try:
                     os.remove(old_path)
                 except OSError:
@@ -1403,7 +1429,7 @@ def settings_profile_picture():
 
         return jsonify({
             "message": "Profile picture updated",
-            "profile_picture": filename,
+            "profile_picture": f"/uploads/{filename}",
             "url": f"/uploads/{filename}",
         })
     except Exception as e:
